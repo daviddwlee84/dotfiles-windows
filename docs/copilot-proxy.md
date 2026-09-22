@@ -435,6 +435,10 @@ inference authentication evidence without sending a request. `doctor --live`
 sends one request and distinguishes quarantine, an expired short-lived IDE token,
 and rejected stored credentials. Only the last case calls for `copilot-proxy auth`.
 Codex's generic "high demand" message can accompany the local quarantine 503.
+Partial unknown capacity can still allow requests (`admission_available=true`);
+status/doctor report this as degraded, with a controlled restart needed to recover
+the retained capacity. A `408 user_request_timeout` is an upstream request-body
+read timeout; restarting does not prove that upload failures are resolved.
 
 Inspect the journal with `copilot-proxy logs lifecycle`; request-level attempts and
 stream failures remain in `stats`/`events`. Proxy and shim stdout/stderr rotate
