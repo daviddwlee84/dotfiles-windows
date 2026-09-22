@@ -365,6 +365,9 @@ Admission 隔離表示後端執行狀態未知，不代表 GitHub 憑證過期�
 會顯示 admission 與最近的推理認證證據；`doctor --live` 只送一次請求，
 可區分隔離、短效 IDE token 過期、與儲存憑證遭拒。只有最後一種需要
 `copilot-proxy auth`。Codex 的通用「high demand」訊息可能伴隨本機隔離 503。
+部分容量為 unknown 時仍可能接受請求（`admission_available=true`）；status／doctor
+會顯示 degraded，提示受控重啟以回收容量。`408 user_request_timeout` 是上游讀取
+request body 逾時；重啟成功不代表上傳問題已解決。
 
 用`copilot-proxy logs lifecycle`查看journal；request-level attempts與stream failure仍由
 `stats`/`events`查詢。Proxy與shim的stdout/stderr各自保留三代；即使stdout存在，`logs err`與

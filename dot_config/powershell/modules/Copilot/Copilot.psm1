@@ -1970,8 +1970,10 @@ function script:Get-CopilotAuthSummary {
 
 function script:Show-CopilotAdmission {
     param($Health, [switch] $Doctor)
-    $available = $Health.admission_available -eq $true -and -not $Health.recovery_required
-    $message = if ($available) { 'available' } else { 'QUARANTINED — wait for tracked streams, then copilot-proxy restart (no re-auth)' }
+    $available = $Health.admission_available -eq $true
+    $message = if ($available -and $Health.recovery_required) {
+        "degraded (unknown=$($Health.unknown)); still accepting requests; controlled restart needed"
+    } elseif ($available) { 'available' } else { 'QUARANTINED — wait for tracked streams, then copilot-proxy restart (no re-auth)' }
     if ($Doctor) { Write-Host "  admission: $message" }
     else { Write-Host "  admit:  $message" }
     if (-not $Doctor) { Write-Host "  auth:   $(Get-CopilotAuthSummary -Health $Health)" }
@@ -2484,6 +2486,9 @@ function script:Invoke-CopilotDoctor {
                     $admissionBlocked = $true
                     BAD 'admission' 'shim is quarantined; inference is blocked locally'
                     HINT 'wait for tracked streams to settle, then copilot-proxy restart'
+                } elseif ($health.recovery_required) {
+                    NOTE 'admission' 'unknown requests retain capacity, but new requests are still accepted'
+                    HINT 'copilot-proxy restart after tracked streams settle'
                 }
                 if ($health.last_auth.state -eq 'failed') {
                     BAD 'auth evidence' (Get-CopilotAuthSummary -Health $health)

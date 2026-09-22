@@ -2785,6 +2785,13 @@ Describe 'Copilot module' {
     }
 
     Context 'doctor inference error parsing and classification' {
+        It 'keeps admission available when only some capacity is unknown' {
+            InModuleScope Copilot {
+                Show-CopilotAdmission -Health ([pscustomobject]@{
+                    admission_available = $true; recovery_required = $true; unknown = 5
+                }) | Should -BeTrue
+            }
+        }
         It 'distinguishes shim quarantine from credential expiration' {
             InModuleScope Copilot {
                 $result = Classify-CopilotInferenceError -StatusCode 503 `
