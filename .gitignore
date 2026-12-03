@@ -31,3 +31,8 @@ testResults.xml
 
 # Test processes without XDG_STATE_HOME can create local runtime state here.
 /.local/
+# BEGIN dev agent-history
+/.specstory/history
+/.specstory/references
+/.claude/plans
+# END dev agent-history
