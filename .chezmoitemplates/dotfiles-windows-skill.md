@@ -21,10 +21,24 @@ there is no ansible here. Repo: <https://github.com/daviddwlee84/dotfiles-window
   point the helper at that root explicitly, e.g. from `dotfiles-all`:
   `just sub-wt add dotfiles-windows my-branch --root $PWD.Path` (use `sub-task`
   for cross-platform work). Never create a worktree of the superproject itself.
+- **Before coding:** fetch the owning superproject and affected children; check
+  for dirty or divergent branches. Fast-forward clean tracking branches first.
+  For normal development, base new worktrees on the fetched upstream, not a
+  stale gitlink. For pinned children use `--base origin/main` with `sub-wt add`
+  or `--base dotfiles=origin/main --base dotfiles-windows=origin/main` with
+  `sub-task open` for both. Keep deliberate reproductions at the recorded pin;
+  never reset existing work or bump pins just to start development.
 - Read docs and edit sources in the chosen child. On Windows preview with
   `chezmoi --source $worktree diff` using the absolute child worktree path.
   Bare `edit`, `add` and `apply` still target the deployment clone, not the cwd.
   Deploy only when requested; never edit the rendered skill copies.
+
+Worktree applies are temporary tests only. After an authorized push or merge
+lands on `main`, confirm the deployment clone is clean and on `main`, then
+`chezmoi git -- pull --ff-only origin main`. Use the default source (no
+`--source`) to diff, apply the requested targets and verify them. If the change
+has not landed, flag any temporary deployment; do not leave it as the final source.
+
 - Source of a target: `chezmoi source-path <path>`; render without applying: `chezmoi cat <path>`.
 - Re-run every init prompt: `chezmoi init --prompt` (answers persist in `~/.config/chezmoi/chezmoi.toml`; bare `chezmoi init` reuses them).
 - `docs/**`, `editors/**`, `scripts/**` are chezmoi-ignored (not deployed).
