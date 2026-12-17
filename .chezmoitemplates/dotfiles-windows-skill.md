@@ -1,6 +1,6 @@
 ---
 name: dotfiles-windows
-description: Operate and navigate THIS Windows machine's chezmoi-managed dotfiles (native PowerShell 7). Use when the user asks how to apply/edit/diff dotfiles, where a config or tool lives, how the pwsh $PROFILE / copilot-proxy / scoop+winget install works, how a keybinding or helper (applaunch/sysvol/x/cas) works, or how to use chezmoi / just in this repo.
+description: Operate and navigate THIS Windows machine's chezmoi-managed dotfiles (native PowerShell 7). Use when the user asks how to apply/edit/diff dotfiles (standalone or superproject), where a config or tool lives, how the pwsh $PROFILE / copilot-proxy / scoop+winget install works, how a keybinding or helper (applaunch/sysvol/x/cas) works, or how to use chezmoi / just in this repo.
 ---
 
 # dotfiles-windows
@@ -12,8 +12,19 @@ there is no ansible here. Repo: <https://github.com/daviddwlee84/dotfiles-window
 (macOS/Linux/WSL are handled by the separate `daviddwlee84/dotfiles` repo.)
 
 ## Orientation
-- Source dir: `chezmoi source-path` — edit there (`cd "$(chezmoi source-path)"`).
-- Preview / apply: `chezmoi diff` / `chezmoi apply` (or `just diff` / `just apply`).
+- `chezmoi source-path` identifies the **deployment source**, often a separate
+  clone. Use it for local inspection and standalone work. For those targets,
+  preview / apply with `chezmoi diff` / `chezmoi apply` (or `just diff` / `just apply`).
+- **Superproject edits:** follow `superproject-workspace`, the repo map and the
+  child's `AGENTS.md`. Reuse the task's `dotfiles-windows` worktree, or create
+  one from the nearest owning superproject's main checkout. For nested repos,
+  point the helper at that root explicitly, e.g. from `dotfiles-all`:
+  `just sub-wt add dotfiles-windows my-branch --root $PWD.Path` (use `sub-task`
+  for cross-platform work). Never create a worktree of the superproject itself.
+- Read docs and edit sources in the chosen child. On Windows preview with
+  `chezmoi --source $worktree diff` using the absolute child worktree path.
+  Bare `edit`, `add` and `apply` still target the deployment clone, not the cwd.
+  Deploy only when requested; never edit the rendered skill copies.
 - Source of a target: `chezmoi source-path <path>`; render without applying: `chezmoi cat <path>`.
 - Re-run every init prompt: `chezmoi init --prompt` (answers persist in `~/.config/chezmoi/chezmoi.toml`; bare `chezmoi init` reuses them).
 - `docs/**`, `editors/**`, `scripts/**` are chezmoi-ignored (not deployed).
@@ -64,11 +75,11 @@ there is no ansible here. Repo: <https://github.com/daviddwlee84/dotfiles-window
   `codex-copilot-once`, `copilot-here`, `copilot-model` (incl. `--auto`),
   `copilot-embed`, `semsearch`.
 - Needs `bun`. Token: `~/.local/share/copilot-api/github_token`. Ports 4141 (proxy) /
-  4142 (throttle shim). Default main model `gpt-5.6-sol[1m]`; the OpenAI role
-  profile maps Fable/Opus to Sol, Sonnet to Terra, and Haiku/background to Luna.
-  Automatic selection excludes policy-disabled, picker-hidden and embedding-only
-  entries. Claude `--auto` is Claude-first; Codex is OpenAI-first; both share the
-  named OpenAI order Sol > Terra > 5.5 > 5.4 > 5.3 Codex > Luna > mini.
+  4142 (throttle shim). Claude launchers default to live auto (Claude > OpenAI >
+  Gemini > Grok). `copilot-model --current` shows the effective selection;
+  `--why` previews auto. An explicit ID pins it; global `--auto` restores
+  per-launch selection, but inside `copilot-here` it only refreshes that
+  project's snapshot. Codex stays OpenAI-first.
 - Claude launchers derive `CLAUDE_CODE_AUTO_COMPACT_WINDOW` from the selected
   model's live `max_prompt_tokens`; `[1m]` remains the separate full-context hint.
 - The shim retries only the same buffered request/model, emits SSE keepalives for

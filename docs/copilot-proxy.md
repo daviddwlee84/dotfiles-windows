@@ -58,13 +58,19 @@ Do not add `--effort` to the Claude command: a launch-effort pin prevents the
 session-only `ultracode` switch from taking effect. Codex 0.151.0 has no public
 startup collaboration-mode flag, so its overrides are followed by `/plan`.
 
-Existing global and project pins are deliberately not migrated by `chezmoi
-apply`. After deploying this fix and reloading the PowerShell profile, run
-`copilot-model --auto` again to recover a previous `gpt-5-mini` selection; no
-settings or state files need to be deleted. It selects Astra when Astra is the
-best selectable live candidate, regardless of the old pin. When `copilot-here`
-is active, that command refreshes the local role set; otherwise it updates the
-global one-line main-model state.
+Without a `copilot-proxy/model` state file, `claude-copilot`, `claude-copilot-once`
+and `copilot-run` select from the live catalog on **every launch**. An explicit
+`copilot-model <id>` pins that ID even if auto would choose it too. Existing
+one-line pins (including results saved by older `--auto` versions) stay fixed.
+To resume auto, reload the profile and run `copilot-model --auto` **outside**
+a pinned project. It removes the global pin only after a successful pick and
+does not save the winner. `--why` only previews; `--current` shows the source.
+
+`copilot-here on` stores a project snapshot. In that directory `--auto` only
+refreshes the snapshot; it never clears the global pin. Explicit launch models,
+project pins and `COPILOT_CLAUDE_MODEL` still take precedence where applicable.
+An unavailable or unusable catalog leaves existing pins intact; unpinned auto
+reports `auto (unresolved)` instead of launching with a stale offline default.
 
 ## How routing works
 
@@ -142,7 +148,8 @@ tested exact pin with `latest`.
 profile **before any later inference request**. Automatic candidates exclude
 policy-disabled, picker-hidden, embedding-only, and `-fast` entries; raw listing
 and explicit manual selection remain available as user overrides. Vendor order is
-Claude > OpenAI > grok > Gemini. Inside each vendor, it reads Copilot's own
+Claude > OpenAI > Gemini > Grok > remaining vendors. Gemini 4 preference is
+Carbon > Neon > Hydrogen among available IDs. Inside each vendor, it reads Copilot's own
 `model_picker_category` (`powerful > versatile > lightweight`) and compares
 model generations only inside the winning tier. A curated allowlist wins for
 known ids and unknown same-generation siblings; an unknown newer flagship can
@@ -160,8 +167,7 @@ OpenAI models, main preference is `gpt-6-astra` > `gpt-6-sol` > `gpt-5.6-sol`;
 GitHub [announced GPT-6 Sol and Luna on 2026-09-22](https://github.blog/changelog/2026-09-22-openais-gpt-6-sol-and-gpt-6-luna-now-available/).
 Terra remains `gpt-5.6-terra`; lower-role Luna prefers `gpt-6-luna`, then
 `gpt-5.6-luna`, from the selectable live entries.
-The backward-compatible offline default remains `gpt-5.6-sol[1m]`; it is not an
-entitlement guarantee. `copilot-model -L` and `--json` show live plan/policy
+`copilot-model -L` and `--json` show live plan/policy
 metadata, but `billing.restricted_to` does not prove the active billing target's
 access. A later entitlement rejection still requires choosing another served
 model manually. Context and compact values below are a **2026-09-23 live gateway
@@ -246,7 +252,7 @@ PowerShell override example: `$env:COPILOT_ASTRA_COMPACT_RATIO='0.70'`.
 ### Selection, retry and failover are different
 
 - **Catalog auto-selection** ranks eligible models before launch/inference:
-  `copilot-model --auto` persists a Claude Code profile, while `codex-copilot`
+  global `copilot-model --auto` enables per-launch Claude selection; `codex-copilot`
   chooses one model for that invocation. “Fallback” in those rankings means the
   next catalog candidate, not replaying a failed request.
 - **Same-model transport retry** is the shim resending the same buffered request
@@ -322,8 +328,7 @@ no automatic paid inference probe is performed.
 - GitHub can vary the catalog by account, organization policy, rollout and egress.
   Claude IDs in `/v1/models` are therefore **advertised aliases**, not proof that
   inference is authorized. No Claude IDs is not by itself a broken proxy; use
-  `copilot-model --auto` when you explicitly want to select another served pin for
-  later requests. That is pre-request catalog selection, not failed-request replay.
+  `copilot-model --auto` to re-enable global auto or refresh a project pin. That is pre-request catalog selection, not failed-request replay.
 - `copilot-proxy doctor` compares direct and proxied upstream catalogs, validates
   the main model plus every role alias, and reports stale local pins. `--live`
   also compares direct/proxied reachability of remote ChatGPT `codex_apps`, then

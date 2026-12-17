@@ -69,11 +69,12 @@ Describe 'Copilot module' {
     }
 
     Context 'default model resolution' {
-        It 'falls back to the built-in default' {
+        It 'uses live auto when no pin exists' {
             InModuleScope Copilot {
                 $env:COPILOT_CLAUDE_MODEL = $null
                 Mock Get-CopilotModelState { Join-Path ([System.IO.Path]::GetTempPath()) 'does-not-exist-copilot-model' }
-                Get-CopilotDefaultModel | Should -Be 'gpt-5.6-sol[1m]'
+                Mock Get-CopilotModelCatalog { [pscustomobject]@{ data = @([pscustomobject]@{ id = 'gemini-4-neon' }) } }
+                Get-CopilotDefaultModel | Should -BeExactly 'gemini-4-neon'
             }
         }
         It 'honors $COPILOT_CLAUDE_MODEL' {
@@ -710,7 +711,20 @@ Describe 'Copilot module' {
             }
         }
 
-        It 'selects grok with no allowlist and ranks it between OpenAI and Gemini' {
+        It 'prefers Carbon, Neon, then Hydrogen to Grok, independent of name sorting' {
+            InModuleScope Copilot {
+                $models = @('gemini-4-carbon', 'gemini-4-neon', 'gemini-4-hydrogen', 'grok-4.7')
+                $cat = NewTierCatalog @{ 'gemini-4-neon' = 'powerful'; 'gemini-4-carbon' = 'powerful'; 'gemini-4-hydrogen' = 'powerful'; 'grok-4.7' = 'powerful' }
+                foreach ($i in 0..2) {
+                    $served = $models[$i..3]
+                    Select-CopilotBestModel -Model $served -Catalog $cat | Should -BeExactly $models[$i]
+                    Select-CopilotBestModel -Model $served | Should -BeExactly $models[$i]
+                }
+                Select-CopilotBestModel -Model ($models + 'gpt-6.3-astra') | Should -BeExactly 'gpt-6.3-astra'
+            }
+        }
+
+        It 'ranks Grok after both OpenAI and Gemini' {
             InModuleScope Copilot {
                 $cat = NewTierCatalog @{ 'grok-4.5' = 'versatile'; 'grok-4.6' = 'versatile' }
                 Select-CopilotBestModel -Model @('grok-4.5', 'grok-4.6') -Catalog $cat |
@@ -718,7 +732,7 @@ Describe 'Copilot module' {
 
                 $cat = NewTierCatalog @{ 'grok-4.6' = 'versatile'; 'gemini-3.8-flash' = 'versatile' }
                 Select-CopilotBestModel -Model @('grok-4.6', 'gemini-3.8-flash') -Catalog $cat |
-                    Should -BeExactly 'grok-4.6'
+                    Should -BeExactly 'gemini-3.8-flash'
 
                 $cat = NewTierCatalog @{ 'grok-4.6' = 'versatile'; 'gpt-5.6-sol' = 'powerful' }
                 Select-CopilotBestModel -Model @('grok-4.6', 'gpt-5.6-sol') -Catalog $cat |
@@ -1707,19 +1721,63 @@ Describe 'Copilot module' {
                     $saved.permissions.allow | Should -Contain 'Read'
                     (Get-Content -Raw $script:state).Trim() | Should -BeExactly $InitialModel
                 } else {
-                    @(Get-Content $script:state) | Should -HaveCount 1
-                    (Get-Content -Raw $script:state).Trim() | Should -BeExactly 'gpt-6-astra[1m]'
+                    Test-Path $script:state | Should -BeFalse
                     Test-Path '.claude/settings.local.json' | Should -BeFalse
-                    (Get-Item $script:state).LastWriteTimeUtc = [datetime]'2001-01-01Z'
                 }
                 $snapshot = Get-CopilotAutoTestSnapshot
                 $again = (& { copilot-model --auto } 6>&1 | Out-String)
                 $again | Should -Match '--auto -> gpt-6-astra\[1m\]'
                 if (-not $ProjectPin) {
-                    $again | Should -Match 'already using.*no change'
+                    $again | Should -Match 'global auto'
                     Get-CopilotAutoTestSnapshot | Should -BeExactly $snapshot
                 }
                 Should -Invoke Get-CopilotModelCatalog -Times 2 -Exactly
+            }
+        }
+
+        It 'reselects on each Claude launch but respects an explicit same-ID pin and CLI overrides' {
+            InModuleScope Copilot {
+                Mock Test-CopilotAlive { $true }
+                Mock copilot-run { $script:observedMain = $env:COPILOT_CLAUDE_MODEL }
+                $script:autoCatalog.data[0].id = 'gpt-6.1-sol'
+                claude-copilot --no-specstory
+                $script:observedMain | Should -BeExactly 'gpt-6.1-sol[1m]'
+                $script:autoCatalog.data[0].id = 'gpt-6.3-astra'
+                claude-copilot --no-specstory
+                $script:observedMain | Should -BeExactly 'gpt-6.3-astra[1m]'
+                Should -Invoke Get-CopilotModelCatalog -Times 2 -Exactly
+                Test-Path $script:state | Should -BeFalse
+                copilot-model gpt-6.3-astra
+                (Get-Content -Raw $script:state).Trim() | Should -BeExactly 'gpt-6.3-astra[1m]'
+                $script:autoCatalog.data += [pscustomobject]@{ id = 'claude-opus-5' }
+                claude-copilot --no-specstory
+                $script:observedMain | Should -BeExactly 'gpt-6.3-astra[1m]'
+                claude-copilot --no-specstory --model gpt-5-mini
+                $script:observedMain | Should -BeExactly 'gpt-5-mini'
+                copilot-model --auto
+                claude-copilot --no-specstory
+                $script:observedMain | Should -BeExactly 'claude-opus-5'
+                Test-Path $script:state | Should -BeFalse
+            }
+        }
+
+        It 'reads explicit model settings before auto but never before a CLI model' {
+            InModuleScope Copilot {
+                '{"env":{"ANTHROPIC_MODEL":"gpt-5-mini"}}' | Set-Content 'settings.json'
+                Get-CopilotClaudeModelArgument -Argv @('--settings', 'settings.json') | Should -BeExactly 'gpt-5-mini'
+                Get-CopilotClaudeModelArgument -Argv @('--settings={"model":"opus"}') | Should -BeExactly 'opus'
+                Get-CopilotClaudeModelArgument -Argv @('--model', 'sonnet', '--settings', 'settings.json') | Should -BeExactly 'sonnet'
+            }
+        }
+
+        It 'reports unresolved auto without writing, and retains an offline manual pin' {
+            InModuleScope Copilot {
+                $script:autoCatalog = $null
+                (& { copilot-model --current } 6>&1 | Out-String) | Should -Match 'auto \(unresolved\)'
+                Test-Path $script:state | Should -BeFalse
+                Set-CopilotAutoTestState -InitialModel 'gpt-6.1-sol[1m]'
+                copilot-model --auto -ErrorAction SilentlyContinue
+                Get-CopilotDefaultModel | Should -BeExactly 'gpt-6.1-sol[1m]'
             }
         }
 
@@ -1735,13 +1793,13 @@ Describe 'Copilot module' {
             }
         }
 
-        It 'lists the new model ids offline without changing the built-in default' {
+        It 'lists manual choices offline but does not assume an auto winner' {
             InModuleScope Copilot {
                 Mock Get-CopilotModelCatalog { $null }
                 $ids = @(copilot-model -l)
                 $ids | Should -Contain 'gpt-6-sol'
                 $ids | Should -Contain 'gpt-6-luna'
-                Get-CopilotDefaultModel | Should -BeExactly 'gpt-5.6-sol[1m]'
+                { Get-CopilotDefaultModel } | Should -Throw '*auto (unresolved)*'
             }
         }
 
@@ -1810,7 +1868,7 @@ Describe 'Copilot module' {
                 $output | Should -Match 'copilot-model: --auto reasoning'
                 $output | Should -Not -Match 'dry run'
                 $output | Should -Match '--auto -> gpt-6-astra\[1m\]'
-                (Get-Content -Raw $script:state).Trim() | Should -BeExactly 'gpt-6-astra[1m]'
+                Test-Path $script:state | Should -BeFalse
                 Should -Invoke Get-CopilotModelCatalog -Times 1 -Exactly
             }
         }
@@ -1820,7 +1878,7 @@ Describe 'Copilot module' {
                 Set-CopilotAutoTestState -InitialModel 'gpt-5-mini'
                 # Quote the literal flag: bare -a abbreviates PowerShell's -Argv.
                 copilot-model '-a'
-                (Get-Content -Raw $script:state).Trim() | Should -BeExactly 'gpt-6-astra[1m]'
+                Test-Path $script:state | Should -BeFalse
             }
         }
 
@@ -1885,8 +1943,8 @@ Describe 'Copilot module' {
                     @{ Policy = 'enabled'; Expected = 'gpt-6-astra[1m]' }
                 )) {
                     $script:autoCatalog.data[0].policy.state = $step.Policy
-                    copilot-model --auto
-                    (Get-Content -Raw $script:state).Trim() | Should -BeExactly $step.Expected
+                    (Get-CopilotEnvBlock -Pinned).ANTHROPIC_MODEL | Should -BeExactly $step.Expected
+                    Test-Path $script:state | Should -BeFalse
                 }
                 Should -Invoke Get-CopilotModelCatalog -Times 3 -Exactly
             }
@@ -1985,9 +2043,8 @@ Describe 'Copilot module' {
                 ) }
                 Mock Get-CopilotModelCatalog { $catalog }
 
-                copilot-model --auto
-
-                (Get-Content -Raw $script:state).Trim() | Should -BeExactly 'gpt-5.5'
+                (& { copilot-model --auto } 6>&1 | Out-String) | Should -Match '--auto -> gpt-5.5'
+                Test-Path $script:state | Should -BeFalse
             }
         }
 
@@ -2103,6 +2160,10 @@ Describe 'Copilot module' {
             $script:tmp = Join-Path ([System.IO.Path]::GetTempPath()) "copilot-drift-$([guid]::NewGuid())"
             New-Item -ItemType Directory -Force -Path (Join-Path $tmp '.claude') | Out-Null
             Push-Location $tmp
+            InModuleScope Copilot {
+                Mock Get-CopilotModelCatalog { $null }
+                Mock Get-CopilotDefaultModel { 'gpt-5.6-sol[1m]' }
+            }
         }
         AfterEach { Pop-Location; Remove-Item -Recurse -Force $script:tmp -ErrorAction SilentlyContinue }
 
@@ -2335,6 +2396,7 @@ Describe 'Copilot module' {
     }
 
     Context 'copilot-run argument forwarding' {
+        BeforeEach { InModuleScope Copilot { Mock Get-CopilotModelCatalog { $null } } }
         It 'keeps one child argument intact and preserves multiple arguments' {
             InModuleScope Copilot {
                 function script:Invoke-CopilotArgProbe { $script:capturedChildArgs = @($args) }
@@ -2395,6 +2457,12 @@ Describe 'Copilot module' {
     }
 
     Context 'claude-copilot launch routing' {
+        BeforeEach {
+            InModuleScope Copilot {
+                Mock Test-CopilotAlive { $true }
+                Mock Get-CopilotModelCatalog { [pscustomobject]@{ data = @([pscustomobject]@{ id = 'gpt-6-sol' }) } }
+            }
+        }
         It 'always passes an explicit bypass-enabled command to SpecStory with zero arguments' {
             InModuleScope Copilot {
                 Mock Get-Command { [pscustomobject]@{ Name = 'specstory' } } -ParameterFilter { $Name -eq 'specstory' }
@@ -2683,12 +2751,13 @@ Describe 'Copilot module' {
     }
 
     Context 'effective-model precedence' {
-        It 'reports the built-in default when nothing is pinned' {
+        It 'reports live auto when nothing is pinned' {
             InModuleScope Copilot {
                 Push-Location ([System.IO.Path]::GetTempPath())
                 $env:COPILOT_CLAUDE_MODEL = $null
                 Mock Get-CopilotModelState { Join-Path ([System.IO.Path]::GetTempPath()) 'nope-copilot-model' }
-                (Get-CopilotEffectiveModel) | Should -Match 'built-in default$'
+                Mock Get-CopilotModelCatalog { [pscustomobject]@{ data = @([pscustomobject]@{ id = 'gpt-6-sol' }) } }
+                (Get-CopilotEffectiveModel) | Should -BeExactly 'gpt-6-sol|auto (live catalog)'
                 Pop-Location
             }
         }

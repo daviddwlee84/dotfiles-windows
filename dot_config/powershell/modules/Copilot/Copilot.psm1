@@ -26,7 +26,7 @@
 # Contract preserved from the unix version: token at
 # ~/.local/share/copilot-api/github_token, ports 4141 (proxy) / 4142 (shim),
 # state under $XDG_STATE_HOME/copilot-proxy, per-project ./.claude/settings.local.json
-# pin, default model gpt-5.6-sol[1m], and the ANTHROPIC_* env block.
+# pin, live auto selection, and the ANTHROPIC_* env block.
 #
 # The pinned package is INSTALLED ONCE into $XDG_DATA_HOME/copilot-api/pkg and the
 # proxy runs that binary directly. It deliberately does NOT use `bunx` at launch:
@@ -1279,7 +1279,7 @@ function script:Assert-CopilotShim {
     $false
 }
 
-# Resolve the model: $COPILOT_CLAUDE_MODEL > state file > default.
+# Resolve the model: $COPILOT_CLAUDE_MODEL > manual state > per-launch auto.
 #
 #   - HYPHENATED ids (claude-opus-4-8), not dotted (claude-opus-4.8): Claude Code
 #     only recognizes hyphenated family names — dotted ids fall back to a legacy
@@ -1288,10 +1288,17 @@ function script:Assert-CopilotShim {
 #     window. ConvertTo-CopilotClaudeModel derives it from live /v1/models metadata
 #     for every provider. Claude Code-only: raw API clients use the plain id.
 function script:Get-CopilotDefaultModel {
+    param($Catalog)
     if ($env:COPILOT_CLAUDE_MODEL) { return $env:COPILOT_CLAUDE_MODEL }
     $sf = Get-CopilotModelState
-    if (Test-Path $sf) { return (Get-Content -First 1 $sf) }
-    'gpt-5.6-sol[1m]'
+    if (Test-Path -LiteralPath $sf) { return (Get-Content -LiteralPath $sf -First 1 -ErrorAction Stop) }
+    if (-not $PSBoundParameters.ContainsKey('Catalog')) { $Catalog = Get-CopilotModelCatalog }
+    if (Test-CopilotModelCatalog $Catalog) {
+        $ids = @(Get-CopilotAutoCandidateIds -Catalog $Catalog)
+        $pick = Select-CopilotBestModel -Model $ids -Catalog $Catalog
+        if ($pick) { return ConvertTo-CopilotClaudeModel -Model $pick -Catalog $Catalog }
+    }
+    throw 'copilot: auto (unresolved) — need a live /v1/models catalog with a selectable chat model.'
 }
 
 # Every model id the proxy accepts: .id plus the .claude_model_id alias. Callers
@@ -1313,6 +1320,14 @@ function script:Get-CopilotServedModels {
 function script:Get-CopilotModelCatalog {
     try { Invoke-RestMethod -Uri "$(Get-CopilotBase)/v1/models" -TimeoutSec 5 -ErrorAction Stop }
     catch { $null }
+}
+
+# Public launchers nest (-once -> copilot-here / claude-copilot -> copilot-run).
+# A local snapshot is inherited only within that call chain; do not cache in
+# script scope across launches. Wrap even a failed fetch to avoid retry drift.
+function script:Get-CopilotLaunchSnapshot {
+    if ($copilotClaudeLaunchSnapshot) { return $copilotClaudeLaunchSnapshot }
+    [pscustomobject]@{ Catalog = Get-CopilotModelCatalog }
 }
 
 function script:Test-CopilotModelCatalog {
@@ -1578,8 +1593,9 @@ function script:Select-CopilotFirstServed {
 # Claude profiles use the strongest served model in each family. OpenAI profiles
 # map quality/balanced/fast work to the selected main, Terra and Luna.
 function script:Get-CopilotModelProfile {
-    param([string] $Model = (Get-CopilotDefaultModel), $Catalog)
+    param([string] $Model, $Catalog)
     if (-not $PSBoundParameters.ContainsKey('Catalog')) { $Catalog = Get-CopilotModelCatalog }
+    if (-not $PSBoundParameters.ContainsKey('Model')) { $Model = Get-CopilotDefaultModel -Catalog $Catalog }
     # The selected main may be an explicit override; only automatically derived
     # alternative roles are constrained by the selectable catalog policy.
     $models = @(Get-CopilotAutoCandidateIds -Catalog $Catalog)
@@ -1642,7 +1658,7 @@ function script:Write-CopilotModelProfile {
 
 # "<model>|<source>" — the model Claude Code would send from this directory.
 function script:Get-CopilotEffectiveModel {
-    param([string] $Settings = '.claude/settings.local.json')
+    param([string] $Settings = '.claude/settings.local.json', $Catalog)
     $settings = $Settings
     if (Test-Path $settings) {
         try {
@@ -1656,8 +1672,11 @@ function script:Get-CopilotEffectiveModel {
     }
     if ($env:COPILOT_CLAUDE_MODEL) { return "$($env:COPILOT_CLAUDE_MODEL)|`$COPILOT_CLAUDE_MODEL" }
     $sf = Get-CopilotModelState
-    if (Test-Path $sf) { return "$(Get-Content -First 1 $sf)|state file: $sf" }
-    "$(Get-CopilotDefaultModel)|built-in default"
+    if (Test-Path -LiteralPath $sf) { return "$(Get-Content -First 1 -LiteralPath $sf)|manual pin (state file: $sf)" }
+    if (-not $PSBoundParameters.ContainsKey('Catalog')) { $Catalog = Get-CopilotModelCatalog }
+    try { $winner = Get-CopilotDefaultModel -Catalog $Catalog }
+    catch { return '|auto (unresolved)' }
+    "$winner|auto (live catalog)"
 }
 
 # The EXACT env block `copilot-here on` / `copilot-run` would apply right now.
@@ -1673,8 +1692,9 @@ function script:Get-CopilotEffectiveModel {
 # -Pinned uses the shim base when the shim is enabled but not yet up (what a
 # written-to-disk pin should say); copilot-run wants the live base instead.
 function script:Get-CopilotEnvBlock {
-    param([switch] $Pinned, [string] $Model = (Get-CopilotDefaultModel), $Catalog)
+    param([switch] $Pinned, [string] $Model, $Catalog)
     if (-not $PSBoundParameters.ContainsKey('Catalog')) { $Catalog = Get-CopilotModelCatalog }
+    if (-not $PSBoundParameters.ContainsKey('Model')) { $Model = Get-CopilotDefaultModel -Catalog $Catalog }
     $modelProfile = Get-CopilotModelProfile -Model $Model -Catalog $Catalog
     $compactWindow = $null
     if ($env:CLAUDE_CODE_AUTO_COMPACT_WINDOW) {
@@ -2576,7 +2596,7 @@ function script:Invoke-CopilotDoctor {
             OK 'cache' 'the served Claude list looks healthy'
         }
 
-        $pin = (Get-CopilotEffectiveModel) -split '\|', 2
+        $pin = (Get-CopilotEffectiveModel -Catalog $catalog) -split '\|', 2
         $model = $pin[0]; $src = $pin[1]
         if ($served -contains $model) { OK 'pinned model' "$model  ($src)" }
         else {
@@ -2605,7 +2625,7 @@ function script:Invoke-CopilotDoctor {
             } catch { $modelProfile = $null }
         }
         if (-not $modelProfile) {
-            $modelProfile = Get-CopilotModelProfile -Model $model -Catalog $catalog
+            $modelProfile = if ($model) { Get-CopilotModelProfile -Model $model -Catalog $catalog } else { @{} }
         }
         $roleBad = $false
         foreach ($role in 'fable', 'opus', 'sonnet', 'haiku') {
@@ -2622,7 +2642,7 @@ function script:Invoke-CopilotDoctor {
         if (-not $roleBad) {
             OK 'model roles' "fable=$($modelProfile.fable), opus=$($modelProfile.opus), sonnet=$($modelProfile.sonnet), haiku=$($modelProfile.haiku)"
         } else {
-            HINT 'copilot-model --auto   # rewrite main + every Claude Code role alias'
+            HINT 'copilot-model --auto   # enable global auto or refresh this project pin'
         }
     } else {
         BAD 'served' "could not fetch $(Get-CopilotBase)/v1/models"
@@ -2674,7 +2694,7 @@ function script:Invoke-CopilotDoctor {
     }
 
     Write-Host "`nLive probe"
-    $effective = (Get-CopilotEffectiveModel) -split '\|', 2
+    $effective = (Get-CopilotEffectiveModel -Catalog $catalog) -split '\|', 2
     $probeTarget = Resolve-CopilotDoctorTarget -ConfiguredMain $effective[0] -RawModel $rawIds `
         -SelectableModel $selectableIds -Catalog $catalog
     if (-not $Live) { SKIP 'skipped' 'pass --live to send one real request (consumes 1 quota unit)' }
@@ -2733,12 +2753,14 @@ function copilot-run {
     # Single source of truth — see Get-CopilotEnvBlock. A direct
     # `copilot-run claude --model ...` gets the explicit model's own ceiling;
     # claude-copilot supplies the same choice through COPILOT_CLAUDE_MODEL.
-    $selectedModel = Get-CopilotDefaultModel
+    $catalog = (Get-CopilotLaunchSnapshot).Catalog
+    $selectedModel = $null
     if ([System.IO.Path]::GetFileNameWithoutExtension($Argv[0]) -eq 'claude') {
         $explicitModel = Get-CopilotClaudeModelArgument -Argv @($Argv | Select-Object -Skip 1)
-        if ($explicitModel) { $selectedModel = Resolve-CopilotClaudeFastBaseModel -ExplicitModel $explicitModel }
+        if ($explicitModel) { $selectedModel = Resolve-CopilotClaudeFastBaseModel -ExplicitModel $explicitModel -Catalog $catalog }
     }
-    $inject = Get-CopilotEnvBlock -Model $selectedModel
+    $inject = if ($selectedModel) { Get-CopilotEnvBlock -Model $selectedModel -Catalog $catalog }
+              else { Get-CopilotEnvBlock -Catalog $catalog }
     # Scope env to the child process: set, run, restore (equivalent to `env VAR=..`).
     $saved = @{}
     foreach ($k in $inject.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); Set-Item "env:$k" $inject[$k] }
@@ -3453,12 +3475,17 @@ function script:New-SpecstoryClaudeCommand {
 function script:Get-CopilotClaudeModelArgument {
     param([string[]] $Argv)
     $model = $null
+    $settingsArg = $null
     $skipData = $false
     for ($i = 0; $i -lt $Argv.Count; $i++) {
         $a = $Argv[$i]
         if ($a -eq '--') { break }
         if ($skipData) { $skipData = $false; continue }
-        if ($a -in '--append-system-prompt', '--system-prompt', '--settings',
+        if ($a -ceq '--settings' -and $i + 1 -lt $Argv.Count) {
+            $i++; $settingsArg = $Argv[$i]; continue
+        }
+        if ($a -clike '--settings=*') { $settingsArg = $a.Substring('--settings='.Length); continue }
+        if ($a -in '--append-system-prompt', '--system-prompt',
                    '--permission-mode', '--permission-prompts', '--permission-prompt-tool') { $skipData = $true; continue }
         if ($a -ceq '--model' -and $i + 1 -lt $Argv.Count) {
             $model = $Argv[$i + 1]
@@ -3467,38 +3494,47 @@ function script:Get-CopilotClaudeModelArgument {
             $model = $a.Substring('--model='.Length)
         }
     }
-    $model
+    if ($model -or -not $settingsArg) { return $model }
+    # Read only the winning CLI settings; leave validation and other keys to Claude.
+    try {
+        $text = if ($settingsArg.TrimStart().StartsWith('{')) { $settingsArg }
+                else { Get-Content -Raw -LiteralPath $settingsArg -ErrorAction Stop }
+        $settings = $text | ConvertFrom-Json -ErrorAction Stop
+        if ($settings.model -is [string] -and $settings.model) { return $settings.model }
+        if ($settings.env.ANTHROPIC_MODEL -is [string]) { return $settings.env.ANTHROPIC_MODEL }
+    } catch { return $null }
 }
 
 function script:Resolve-CopilotClaudeFastBaseModel {
-    param([string] $ExplicitModel)
-    if (-not $ExplicitModel -or $ExplicitModel -eq 'default') {
-        return ((Get-CopilotEffectiveModel) -split '\|', 2)[0]
-    }
+    param([string] $ExplicitModel, $Catalog)
+    if ($ExplicitModel -and $ExplicitModel -notin 'default', 'opusplan', 'fable', 'opus', 'sonnet', 'haiku') { return $ExplicitModel }
+    if (-not $PSBoundParameters.ContainsKey('Catalog')) { $Catalog = Get-CopilotModelCatalog }
+    $effective, $source = (Get-CopilotEffectiveModel -Catalog $Catalog) -split '\|', 2
+    if (-not $effective) { throw "claude-copilot: $source — check copilot-model --why or your project pin." }
+    if (-not $ExplicitModel -or $ExplicitModel -eq 'default') { return $effective }
     $role = if ($ExplicitModel -eq 'opusplan') { 'opus' } else { $ExplicitModel }
     if ($role -in 'fable', 'opus', 'sonnet', 'haiku') {
-        $effective = ((Get-CopilotEffectiveModel) -split '\|', 2)[0]
-        $modelProfile = Get-CopilotModelProfile -Model $effective
+        $modelProfile = Get-CopilotModelProfile -Model $effective -Catalog $Catalog
         if ($modelProfile[$role]) { return [string]$modelProfile[$role] }
     }
     $ExplicitModel
 }
 
 function script:Resolve-CopilotClaudeLaunchModel {
-    param([string[]] $Argv)
+    param([string[]] $Argv, $Catalog)
     $explicitModel = Get-CopilotClaudeModelArgument -Argv $Argv
-    Resolve-CopilotClaudeFastBaseModel -ExplicitModel $explicitModel
+    Resolve-CopilotClaudeFastBaseModel -ExplicitModel $explicitModel -Catalog $catalog
 }
 
 function script:Assert-CopilotPinnedCompactSafe {
-    param([Parameter(Mandatory)] [string] $Model)
+    param([Parameter(Mandatory)] [string] $Model, $Catalog)
     $settings = '.claude/settings.local.json'
     if (-not (Test-Path $settings)) { return $true }
     try { $obj = Get-Content -Raw $settings | ConvertFrom-Json } catch { return $true }
     if (-not $obj.env.ANTHROPIC_BASE_URL) { return $true }
     $pinned = 0L
     if (-not [long]::TryParse([string]$obj.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, [ref]$pinned)) { return $true }
-    $catalog = Get-CopilotModelCatalog
+    if (-not $PSBoundParameters.ContainsKey('Catalog')) { $Catalog = Get-CopilotModelCatalog }
     try { $limit = Get-CopilotClaudeCompactWindow -Model $Model -Catalog $catalog -CapacityOnly } catch { Write-Error $_; return $false }
     if ($null -ne $limit -and $pinned -gt $limit) {
         Write-Error "claude-copilot: active copilot-here pin has compact window $pinned, but $Model allows $limit. Run: copilot-model $(Remove-CopilotContextHint $Model), then restart Claude Code."
@@ -3558,19 +3594,21 @@ function claude-copilot {
         Write-Error "claude-copilot: '--fast' must come before other arguments; refusing to forward it."
         return
     }
+    if ($fast -and $Argv -contains '--') {
+        Write-Error "claude-copilot: --fast cannot be combined with '--' (the resolved --model would become prompt data)."
+        return
+    }
+    if (-not (Test-CopilotAlive)) { copilot-proxy start; if (-not (Test-CopilotAlive)) { return } }
+    $copilotClaudeLaunchSnapshot = Get-CopilotLaunchSnapshot
+    $catalog = $copilotClaudeLaunchSnapshot.Catalog
     if ($fast) {
-        if ($Argv -contains '--') {
-            Write-Error "claude-copilot: --fast cannot be combined with '--' (the resolved --model would become prompt data)."
-            return
-        }
-        if (-not (Test-CopilotAlive)) { copilot-proxy start }
-        if ((Test-CopilotAlive) -and (Assert-CopilotShim)) {
+        if (Assert-CopilotShim) {
             if ($script:CopilotResolvedFastForOnce) {
                 $baseModel = [string] $script:CopilotResolvedFastForOnce
                 $fastModel = $baseModel
             } else {
                 $explicitModel = Get-CopilotClaudeModelArgument -Argv $Argv
-                $baseModel = Resolve-CopilotClaudeFastBaseModel -ExplicitModel $explicitModel
+                $baseModel = Resolve-CopilotClaudeFastBaseModel -ExplicitModel $explicitModel -Catalog $catalog
                 $fastModel = if ($baseModel) { Resolve-CopilotFastModel -Model $baseModel } else { $null }
             }
             if ($fastModel) {
@@ -3584,8 +3622,8 @@ function claude-copilot {
             }
         } else { return }
     }
-    $launchModel = Resolve-CopilotClaudeLaunchModel -Argv $Argv
-    if (-not (Assert-CopilotPinnedCompactSafe -Model $launchModel)) { return }
+    $launchModel = Resolve-CopilotClaudeLaunchModel -Argv $Argv -Catalog $catalog
+    if (-not (Assert-CopilotPinnedCompactSafe -Model $launchModel -Catalog $catalog)) { return }
     $savedLaunchModel = [Environment]::GetEnvironmentVariable('COPILOT_CLAUDE_MODEL')
     $env:COPILOT_CLAUDE_MODEL = $launchModel
     try {
@@ -3645,11 +3683,13 @@ function claude-copilot-once {
         return
     }
     if ($wantsFast -and -not (Assert-CopilotShim)) { return }
+    $copilotClaudeLaunchSnapshot = Get-CopilotLaunchSnapshot
+    $catalog = $copilotClaudeLaunchSnapshot.Catalog
     $explicitModel = Get-CopilotClaudeModelArgument -Argv $Argv
     $pinModel = $null
     $fastPinModel = $null
     if ($explicitModel -or $wantsFast) {
-        $pinModel = Resolve-CopilotClaudeFastBaseModel -ExplicitModel $explicitModel
+        $pinModel = Resolve-CopilotClaudeFastBaseModel -ExplicitModel $explicitModel -Catalog $catalog
         if ($wantsFast) {
             # Idempotent on an id that is already a fast sibling, so re-running
             # --fast against a fast pin resolves to that same pin (no drift).
@@ -3752,7 +3792,12 @@ function script:Get-CopilotHereDrift {
     # ANTHROPIC_BASE_URL is only set while the pin is ON — absent -> nothing to do.
     if (-not $obj.env.ANTHROPIC_BASE_URL) { return @() }
 
-    $want = if ($Model) { Get-CopilotEnvBlock -Pinned -Model $Model } else { Get-CopilotEnvBlock -Pinned }
+    $catalog = (Get-CopilotLaunchSnapshot).Catalog
+    if (-not $Model) {
+        try { $Model = Get-CopilotDefaultModel -Catalog $catalog }
+        catch { Write-Warning 'copilot-here: auto (unresolved); cannot compare current defaults.'; return }
+    }
+    $want = Get-CopilotEnvBlock -Pinned -Model $Model -Catalog $catalog
     $out = [System.Collections.Generic.List[string]]::new()
     foreach ($k in $want.Keys) {
         $cur = if ($obj.env.PSObject.Properties[$k]) { $obj.env.$k } else { '(unset)' }
@@ -3774,8 +3819,9 @@ function copilot-here {
             # Single source of truth, shared with copilot-run and the drift check.
             $oldModel = if ($obj.env.ANTHROPIC_MODEL) { [string]$obj.env.ANTHROPIC_MODEL } else { '' }
             $oldCompact = if ($obj.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW) { [string]$obj.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW } else { '' }
-            $requestedModel = if ($Argv.Count -ge 2 -and $Argv[1]) { $Argv[1] } else { Get-CopilotDefaultModel }
-            $envSet = Get-CopilotEnvBlock -Pinned -Model $requestedModel
+            $catalog = (Get-CopilotLaunchSnapshot).Catalog
+            $requestedModel = if ($Argv.Count -ge 2 -and $Argv[1]) { $Argv[1] } else { Get-CopilotDefaultModel -Catalog $catalog }
+            $envSet = Get-CopilotEnvBlock -Pinned -Model $requestedModel -Catalog $catalog
             $model = $envSet.ANTHROPIC_MODEL
             foreach ($k in $envSet.Keys) {
                 if ($obj.env.PSObject.Properties[$k]) { $obj.env.$k = $envSet[$k] }
@@ -3869,16 +3915,21 @@ function script:Select-CopilotBestModel {
     $r = Select-CopilotBestOpenAIModel -Model $Model -Catalog $Catalog
     if ($r) { return $r }
 
-    $r = Select-CopilotBestGrokModel -Model $Model -Catalog $Catalog
-    if ($r) { return $r }
-
     $rows = Get-CopilotTierRows -Catalog $Catalog -Model $Model
+    $geminiAllow = @('gemini-4-carbon', 'gemini-4-neon', 'gemini-4-hydrogen')
+    $tier = Select-CopilotTierPrepass -Prefix '^gemini-' -Row $rows -Model $Model -Allowlist $geminiAllow
+    if ($tier) { return $tier }
+    $r = Select-CopilotFirstServed -Model $Model -Candidate $geminiAllow
+    if ($r) { return $r }
     $tier = Select-CopilotCompleteTierBest -Prefix '^gemini-' -Row $rows -Model $Model
     if ($tier) { return $tier }
     foreach ($try in @(@('^gemini-', 'flash'), @('^gemini-', $null))) {
         $r = & $pick $try[0] $try[1]
         if ($r) { return $r }
     }
+    $r = Select-CopilotBestGrokModel -Model $Model -Catalog $Catalog
+    if ($r) { return $r }
+
     # Remaining vendors (for example MAI) still get their catalog tier before
     # the offline lexical catch-all. Known vendor rows were handled above.
     $remainingRows = @($rows | Where-Object { $_.Id -notmatch '^(claude|gpt|grok|gemini)-' })
@@ -3912,7 +3963,9 @@ function copilot-model {
     )
     $currentModel = if ($target -eq 'local') {
         (Get-Content -Raw $settings | ConvertFrom-Json).env.ANTHROPIC_MODEL
-    } else { Get-CopilotDefaultModel }
+    } elseif ($env:COPILOT_CLAUDE_MODEL) { $env:COPILOT_CLAUDE_MODEL }
+    elseif (Test-Path -LiteralPath $statef) { Get-Content -First 1 -LiteralPath $statef }
+    else { 'auto' }
 
     switch ($arg) {
         { $_ -in '-l', '--list' } {
@@ -3930,7 +3983,7 @@ function copilot-model {
             if (-not (Test-CopilotModelCatalog $catalog)) { Write-Error 'copilot-model: --details needs a reachable proxy and valid catalog'; return }
             $autoIds = @(Get-CopilotAutoCandidateIds -Catalog $catalog)
             $auto = Select-CopilotBestModel -Model $autoIds -Catalog $catalog
-            $cur = Remove-CopilotContextHint $currentModel
+            $cur = if ($currentModel -eq 'auto') { $auto } else { Remove-CopilotContextHint $currentModel }
             $rank = @{ powerful = 3; versatile = 2; lightweight = 1 }
             # One shim request for the whole table, not one per model row.
             $routing = Get-CopilotFastRouting
@@ -3987,7 +4040,7 @@ function copilot-model {
             Write-Host "  catalog      : $(@($catalog.data).Count) models, $($sel.Count) selectable"
             $pick = Select-CopilotBestModel -Model $sel -Catalog $catalog
             $rows = Get-CopilotTierRows -Catalog $catalog -Model $sel
-            foreach ($prefix in '^claude-', '^(gpt-|o\d)', '^grok-', '^gemini-') {
+            foreach ($prefix in '^claude-', '^(gpt-|o\d)', '^gemini-', '^grok-') {
                 $best = Select-CopilotTierBest -Prefix $prefix -Row $rows
                 if ($best) { Write-Host ("  {0,-12} : top tier -> {1}" -f $prefix, $best) }
             }
@@ -4008,10 +4061,12 @@ function copilot-model {
                 $compactLabel = if ($envBlock.CLAUDE_CODE_AUTO_COMPACT_WINDOW) { $envBlock.CLAUDE_CODE_AUTO_COMPACT_WINDOW } else { 'unverified' }
             } else {
                 $catalog = Get-CopilotModelCatalog
+                $currentModel, $source = (Get-CopilotEffectiveModel -Catalog $catalog) -split '\|', 2
+                Write-Host "model profile (global: $source)"
+                if (-not $currentModel) { return }
                 $modelProfile = Get-CopilotModelProfile -Model $currentModel -Catalog $catalog
                 $compact = Get-CopilotClaudeCompactWindow -Model $currentModel -Catalog $catalog
                 $compactLabel = if ($null -ne $compact) { $compact } else { 'unverified' }
-                Write-Host "model profile (global main: $statef)"
             }
             Write-CopilotModelProfile $modelProfile
             Write-Host "  compact: $compactLabel"
@@ -4023,11 +4078,11 @@ function copilot-model {
             Write-Host "  -L      the same list with tier/price/context/plan metadata"
             Write-Host "  --json  raw /v1/models from the proxy"
             Write-Host "  --why   explain what --auto would pick, without writing"
-            Write-Host "  --auto  live catalog, ranked by capability tier (powerful >"
-            Write-Host "          versatile > lightweight, newest generation first);"
-            Write-Host "          vendor order Claude > OpenAI > grok > Gemini. A curated"
+            Write-Host "  --auto  reselect on every global launch; refresh a project pin once."
+            Write-Host "          Pass an id to pin. Live tiers: powerful > versatile > lightweight;"
+            Write-Host "          vendor order Claude > OpenAI > Gemini > Grok. A curated"
             Write-Host "          per-vendor allowlist overrides the tier ranking."
-            Write-Host "  Writes a complete Main/Fable/Opus/Sonnet/Haiku role profile locally."
+            Write-Host "  Gemini 4: Carbon > Neon > Hydrogen. --current shows the effective profile."
             return
         }
     }
@@ -4049,7 +4104,7 @@ function copilot-model {
             Write-Host 'copilot-model: --auto reasoning'
             Write-Host "  catalog      : $(@($catalog.data).Count) models, $($selectableModels.Count) selectable"
             $rows = Get-CopilotTierRows -Catalog $catalog -Model $selectableModels
-            foreach ($prefix in '^claude-', '^(gpt-|o\d)', '^grok-', '^gemini-') {
+            foreach ($prefix in '^claude-', '^(gpt-|o\d)', '^gemini-', '^grok-') {
                 $best = Select-CopilotTierBest -Prefix $prefix -Row $rows
                 if ($best) { Write-Host ("  {0,-12} : top tier -> {1}" -f $prefix, $best) }
             }
@@ -4060,8 +4115,8 @@ function copilot-model {
         $why = switch -Regex ($resolved) {
             '^claude-'  { 'Claude preferred'; break }
             '^(gpt-|.*codex|o\d)' { 'no Claude; capability-ranked OpenAI'; break }
-            '^grok-'    { 'no Claude/OpenAI; best grok'; break }
-            '^gemini-'  { 'no Claude/OpenAI/grok; best Gemini'; break }
+            '^gemini-'  { 'no Claude/OpenAI; best Gemini'; break }
+            '^grok-'    { 'no Claude/OpenAI/Gemini; best Grok'; break }
             default     { 'best available' }
         }
         Write-Host "copilot-model: --auto -> $resolved  ($why)"
@@ -4087,7 +4142,6 @@ function copilot-model {
     }
 
     $old = $currentModel
-    if ($old -eq $resolved -and $target -eq 'state') { Write-Host "copilot-model: already using $resolved (no change)"; return }
 
     if ($target -eq 'local') {
         $obj = Get-Content -Raw $settings | ConvertFrom-Json
@@ -4119,9 +4173,15 @@ function copilot-model {
         else { Write-Host '  WARNING compact: metadata unavailable; existing same-model value was preserved when possible' }
         Write-Host "  restart Claude Code to apply (exit, then: claude -c)"
     } else {
-        New-Item -ItemType Directory -Force -Path (Split-Path $statef) | Out-Null
-        $resolved | Set-Content $statef
-        Write-Host "copilot-model: $old -> $resolved  (global: $statef)"
+        # Absence means persistent auto. Never cache the winner as a manual pin.
+        if ($arg -in '--auto', '-a') {
+            if (Test-Path -LiteralPath $statef -PathType Leaf) { Remove-Item -LiteralPath $statef -ErrorAction Stop }
+            Write-Host "copilot-model: global auto (reselect on every launch; now $resolved)"
+        } else {
+            New-Item -ItemType Directory -Force -Path (Split-Path $statef) -ErrorAction Stop | Out-Null
+            $resolved | Set-Content -LiteralPath $statef -ErrorAction Stop
+            Write-Host "copilot-model: $old -> $resolved  (global pin: $statef)"
+        }
         Write-CopilotModelProfile (Get-CopilotModelProfile -Model $resolved -Catalog $catalog)
         Write-Host '  applies to the next claude-copilot / copilot-run / copilot-here on'
     }

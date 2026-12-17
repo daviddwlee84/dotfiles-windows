@@ -58,11 +58,17 @@ Claude 指令不要再加 `--effort`：啟動時的 effort pin 會阻止 session
 `ultracode` 生效。Codex 0.151.0 沒有啟動時指定 collaboration mode 的公開 flag，
 所以套用 override 後仍需輸入 `/plan`。
 
-`chezmoi apply` 不會偷偷遷移既有 global/project pin。部署此修正並重新載入 PowerShell
-profile 後，再執行 `copilot-model --auto` 即可恢復先前誤選的 `gpt-5-mini`，不需刪除
-settings 或 state 檔案。若 Astra 是 live catalog 中最佳的 selectable candidate，無論
-舊 pin 為何都會選到 Astra。若 `copilot-here` 已開，它會刷新 local role set；否則只更新
-global 的單行 main-model state。
+沒有 `copilot-proxy/model` state 檔時，`claude-copilot`、`claude-copilot-once` 和
+`copilot-run` 會在**每次啟動**時依 live catalog 選模。執行 `copilot-model <id>`
+就會固定模型，即使它和 auto 當下選到的 ID 相同。既有的單行 pin（含舊版 `--auto`
+存下的 ID）維持不變。要恢復持續 auto，請重新載入 profile，在**沒有專案 pin 的目錄**
+執行 `copilot-model --auto`。成功選出模型後才解除全域 pin，不會存下當次的 ID。
+`--why` 只預覽，`--current` 會顯示實際來源。
+
+`copilot-here on` 儲存專案快照。在該目錄執行 `--auto` 只會刷新專案快照，
+不改全域 pin。各入口仍優先採用明確指定的模型、專案 pin 或 `COPILOT_CLAUDE_MODEL`。
+若 catalog 無法取得或沒有可選模型，保留既有 pin；沒有 pin 時會顯示
+`auto (unresolved)`，不會改用過時的離線預設值啟動。
 
 ## Routing 原理
 
@@ -126,7 +132,8 @@ runtime files，逐檔核對內建 SHA-256，再只透過目前 npm registry 解
 `copilot-model --auto` 必須讀到 live `/v1/models`，並在後續 inference request
 發生**之前**選好 profile。自動候選會排除 policy-disabled、picker-hidden、
 embedding-only 與 `-fast` entries；raw 列表與手動選擇仍可 override。Vendor 順序是
-Claude > OpenAI > grok > Gemini。同一 vendor 讀 Copilot 的
+Claude > OpenAI > Gemini > Grok > 其他。Gemini 4 優先順序為
+Carbon > Neon > Hydrogen，只考慮實際可用的 ID。同一 vendor 讀 Copilot 的
 `model_picker_category`（`powerful > versatile > lightweight`），只在勝出的 tier 內
 比較世代。已知 id 與未知同世代 sibling 由 curated allowlist 決定；未知但更新世代的
 旗艦可不等 module 更新就勝出。沒有 category metadata 時退回既有 allowlist，不會猜測。
@@ -141,7 +148,6 @@ lightweight／Haiku tier，不會擠掉旗艦。GitHub 已在
 [2026-09-22 宣布 GPT-6 Sol 與 Luna 上線](https://github.blog/changelog/2026-09-22-openais-gpt-6-sol-and-gpt-6-luna-now-available/)。
 Terra 仍為 `gpt-5.6-terra`；較低 role 的 Luna 從 selectable live entries 優先選
 `gpt-6-luna`，再退到 `gpt-5.6-luna`。
-向後相容的離線預設仍是 `gpt-5.6-sol[1m]`，不代表 entitlement 保證。
 `copilot-model -L` 與 `--json` 提供 live plan／policy metadata，但
 `billing.restricted_to` 不能證明目前 billing target 的存取資格；若後續被 entitlement
 拒絕，仍需手動改選其他 served model。下方 context／compact 數值是
@@ -215,7 +221,7 @@ PowerShell 覆寫範例：`$env:COPILOT_ASTRA_COMPACT_RATIO='0.70'`。
 ### Selection、retry 與 failover 是不同概念
 
 - **Catalog auto-selection** 會在 launch/inference 前排序 eligible models：
-  `copilot-model --auto` 寫入 Claude Code profile，而 `codex-copilot` 為該次啟動選一個
+  全域 `copilot-model --auto` 讓 Claude Code 每次啟動都重選，而 `codex-copilot` 為該次啟動選一個
   model。這裡 ranking 中的「fallback」只代表下一個 catalog candidate，不代表失敗後重播。
 - **Same-model transport retry** 是 shim 在尚未把 upstream output 暴露給 client 前，遇到
   eligible transient failure 時，以相同 `model` 重送同一份 buffered request。
@@ -283,7 +289,7 @@ Status 與 doctor 會顯示 routing state。關閉 shim 也會關閉這項轉譯
   預設 45 秒，因為 Clash/mihomo hop 可能讓首次 refresh 超過舊版的 20 秒。
 - GitHub 會依帳號、組織政策、rollout 與 egress 改變 catalog。`/v1/models` 裡的 Claude
   ID 因此只是**被刊登的 alias**，不代表 inference 已獲授權。沒有 Claude ID 不等於
-  proxy 壞掉；需要替後續 request 改選其他 served pin 時，明確執行
+  proxy 壞掉；要恢復全域 auto 或刷新專案 pin 時，執行
   `copilot-model --auto`。這是 pre-request catalog selection，不是 failed-request replay。
 - `copilot-proxy doctor` 會比較 direct/proxied upstream catalog、驗證 main 與所有 role
   aliases，並找出 stale local pin。`--live` 也會比較遠端 ChatGPT `codex_apps`
