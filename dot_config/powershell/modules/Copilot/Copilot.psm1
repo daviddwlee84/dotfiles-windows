@@ -1400,7 +1400,7 @@ function script:Get-CopilotPromptCeiling {
 function script:Get-CopilotCompactBudget {
     param([Parameter(Mandatory)] [string] $Model, [Parameter(Mandatory)] [long] $PromptCeiling, [long] $Minimum = 1)
     $window = $PromptCeiling
-    if ((Remove-CopilotContextHint $Model) -match '^gpt-6-astra(?:-fast)?$') {
+    if ((Remove-CopilotContextHint $Model) -match '^gpt-[0-9]+(?:\.[0-9]+)*-astra(?:-fast)?$') {
         $ratioText = if ([string]::IsNullOrEmpty($env:COPILOT_ASTRA_COMPACT_RATIO)) { '0.70' } else { $env:COPILOT_ASTRA_COMPACT_RATIO }
         [decimal]$ratio = 0
         if ($ratioText -notmatch '^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$' -or
