@@ -1415,12 +1415,21 @@ Describe 'Copilot module' {
                     $env:CLAUDE_CODE_AUTO_COMPACT_WINDOW = $null
                     $catalog = [pscustomobject]@{ data = @(
                         [pscustomobject]@{ id = 'gpt-6-astra'; capabilities = [pscustomobject]@{ limits = [pscustomobject]@{ max_context_window_tokens = 1000000; max_prompt_tokens = 872000 } } }
+                        [pscustomobject]@{ id = 'gpt-6.3-astra'; capabilities = @{ limits = @{ max_context_window_tokens = 1050000; max_prompt_tokens = 1050000; max_output_tokens = 128000 } } }
                     ) }
                     Get-CopilotClaudeCompactWindow -Model 'gpt-6-astra[1m]' -Catalog $catalog | Should -Be 610400
+                    $block = Get-CopilotEnvBlock -Pinned -Model 'gpt-6.3-astra[1m]' -Catalog $catalog
+                    $block.ANTHROPIC_MODEL | Should -BeExactly 'gpt-6.3-astra[1m]'
+                    $block.CLAUDE_CODE_AUTO_COMPACT_WINDOW | Should -BeExactly '735000'
+                    Get-CopilotCompactBudget -Model 'gpt-6.2-astra' -PromptCeiling 1050000 | Should -Be 735000
+                    foreach ($id in 'gpt-6.3-sol', 'gpt-6.3-astra-preview', 'gpt-6x3-astra') {
+                        Get-CopilotCompactBudget -Model $id -PromptCeiling 1050000 | Should -Be 1050000
+                    }
                     Get-CopilotClaudeCompactWindow -Model 'gpt-6-astra[1m]' -Catalog $catalog -CapacityOnly | Should -Be 872000
                     Get-CopilotCompactBudget -Model 'gpt-6-astra-fast' -PromptCeiling 872001 | Should -Be 610400
                     Get-CopilotCompactBudget -Model 'gpt-5.6-sol' -PromptCeiling 872000 | Should -Be 872000
                     $env:COPILOT_ASTRA_COMPACT_RATIO = '0.5'
+                    Get-CopilotCompactBudget -Model 'gpt-6.3-astra-fast[1m]' -PromptCeiling 1050000 | Should -Be 525000
                     Get-CopilotClaudeCompactWindow -Model 'gpt-6-astra' -Catalog $catalog | Should -Be 436000
                     $env:COPILOT_ASTRA_COMPACT_RATIO = '1'
                     Get-CopilotClaudeCompactWindow -Model 'gpt-6-astra' -Catalog $catalog | Should -Be 872000
@@ -1841,9 +1850,11 @@ Describe 'Copilot module' {
                 $why | Should -Match 'dry run, nothing written'
                 $why | Should -Match '(?m)^\s+-> gpt-6-astra\[1m\]\s*$'
                 $details = copilot-model --details | Out-String
-                $details | Should -Match '(?m)^\s*->\s+gpt-6-astra\s+powerful\s+very_high\s+1000k\s+128k\s+low\.\.max\s+-\s+pro_plus\+'
-                $current = if ($InitialModel) { $InitialModel -replace '\[1m\]$', '' } else { 'gpt-5.6-sol' }
-                if ($current -ne 'gpt-retired') {
+                # With no pin, Astra is both current (*) and recommended (->).
+                $mark = if ($InitialModel) { '->' } else { '\*->' }
+                $details | Should -Match "(?m)^\s*$mark\s+gpt-6-astra\s+powerful\s+very_high\s+1000k\s+128k\s+low\.\.max\s+-\s+pro_plus\+"
+                if ($InitialModel -and $InitialModel -ne 'gpt-retired') {
+                    $current = $InitialModel -replace '\[1m\]$', ''
                     $details | Should -Match "(?m)^\s*\*\s+$([regex]::Escape($current))\s"
                 }
                 $details | Should -Match 'text-embedding-3-small.*nopick'
