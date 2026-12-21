@@ -1,3 +1,5 @@
+#Requires -Version 7.4
+#Requires -PSEdition Core
 # Included by the package script. Windows on Arm can run an x64 shell.
 function Get-OrcaPackage {
     param([string]$Architecture = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString())
