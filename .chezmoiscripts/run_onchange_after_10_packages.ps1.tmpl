@@ -466,7 +466,7 @@ Scoop-Install @('ffmpeg', 'imagemagick')
 {{ end -}}
 
 {{ if .installCodingAgents -}}
-{{ include "scripts/orca-installers.ps1" }}
+{{ include "scripts/orca-installers.ps1" | replace "#Requires -PSEdition Core" "# Core edition is required by the enclosing script." }}
 try {
     Install-OrcaDesktop
 } catch {
