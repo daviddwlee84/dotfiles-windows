@@ -4,6 +4,14 @@
 （單一事實來源），並由初始化開關控制。**scoop** 負責 CLI 工具；**winget** 負責
 GUI 應用程式。
 
+## Orca Desktop
+
+啟用 **installCodingAgents** 時，桌面環境會依原生架構安裝校驗過的
+[Orca](https://orca.dev/download) x64 或 ARM64 版本，不受一般 GUI 開關影響。
+Server Core 保留現有服務。安裝時不啟動、不配對、不修改 profile。
+若找不到 CLI，請到 Settings → General 註冊。升級由 App 管理。
+已配對的服務列在 Remote hosts → Servers。
+
 ## CLI 工具（scoop）
 
 本 repo 另提供原生 PowerShell 輔助指令 [`appsrc`](appsrc.md)，唯讀檢查 CLI
