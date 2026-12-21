@@ -4,6 +4,14 @@ The install set lives in `.chezmoiscripts/run_onchange_after_10_packages.ps1.tmp
 (the single source of truth), gated by the init toggles. **scoop** handles CLI
 tools; **winget** handles GUI apps.
 
+## Orca Desktop
+
+With **installCodingAgents**, install the pinned [Orca](https://orca.dev/download)
+desktop package for native x64 or ARM64 independently of the general GUI bundle.
+Server Core keeps existing server installations. No pairing, automatic startup or
+profile changes. Register the bundled CLI in Settings → General if absent from PATH.
+Use the app updater for upgrades. Use Remote hosts → Servers for a paired runtime.
+
 ## CLI tools (scoop)
 
 The repo also provides [`appsrc`](appsrc.md), a native PowerShell helper for

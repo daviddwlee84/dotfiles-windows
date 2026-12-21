@@ -466,6 +466,13 @@ Scoop-Install @('ffmpeg', 'imagemagick')
 {{ end -}}
 
 {{ if .installCodingAgents -}}
+{{ include "scripts/orca-installers.ps1" | replace "#Requires -PSEdition Core" "# Core edition is required by the enclosing script." }}
+try {
+    Install-OrcaDesktop
+} catch {
+    Write-Warning "Orca install error: $_"
+    Register-Failure 'orca'
+}
 # AI coding agents. Claude Code ships a native Windows build via winget
 # (Anthropic.ClaudeCode — distinct from Anthropic.Claude, the desktop app in the
 # GUI block below), so it no longer rides on npm; upgrades come with
